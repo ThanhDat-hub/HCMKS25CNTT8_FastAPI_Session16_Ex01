@@ -1,162 +1,103 @@
-# PHẦN 1: BÁO CÁO LỖI
-# Lỗi 1: Thêm sinh viên vào lớp không tồn tại
-# Dữ liệu test
-# {
-#     "student_code": "SV003",
-#     "full_name": "Lê Văn C",
-#     "class_id": 99
-# }
-# Kết quả thực tế: Thêm thành công.
-# Kết quả mong đợi: Báo lỗi "Lớp học không tồn tại".
-# Nguyên nhân: Chưa kiểm tra classroom có tồn tại hay không.
-# Code sửa:
-# if classroom is None:
-#     raise HTTPException(
-#         status_code=404,
-#         detail="Lớp học không tồn tại"
-#     )
-# Lỗi 2: Kiểm tra số lượng sinh viên sai
-# Dữ liệu test: Lớp có max_students = 2, đã có 2 sinh viên, tiếp tục thêm sinh viên mới.
-# Kết quả thực tế: Vẫn thêm thành công.
-# Kết quả mong đợi: Báo lỗi "Lớp học đã đủ số lượng".
-# Nguyên nhân: Dùng > thay vì >=.
-# Code sửa:
-# if len(current_students) >= classroom["max_students"]:
-#     raise HTTPException(
-#         status_code=400,
-#         detail="Lớp học đã đủ số lượng"
-#     )
-# Lỗi 3: Kiểm tra trùng mã sinh viên chưa đúng
-# Dữ liệu test: Thêm sinh viên có student_code = "SV001" nhưng khác class_id.
-# Kết quả thực tế: Vẫn thêm thành công.
-# Kết quả mong đợi: Báo lỗi "Mã sinh viên đã tồn tại".
-# Nguyên nhân: Chỉ kiểm tra trùng mã trong cùng một lớp, trong khi yêu cầu là không được trùng trong toàn hệ thống.
-# Code sửa:
-# duplicated_student = next(
-#     (
-#         student
-#         for student in students
-#         if student["student_code"] == student_data.student_code
-#     ),
-#     None
-# )
+# ================== PHẦN 1: BÁO CÁO LỖI ==================
 
-# PHẦN 2: SOURCE CODE ĐÃ SỬA
-from fastapi import FastAPI, HTTPException, status
-from pydantic import BaseModel
-
-app = FastAPI()
+# Lỗi 1: Quan hệ 1 - N (Department ↔ Student)
+# Dòng sai:
+# students = relationship("Student", back_populates="department_id")
+# Nguyên nhân:
+# back_populates phải trỏ tới relationship bên kia (department),
+# không phải cột department_id
+# Cách sửa:
+# students = relationship("Student", back_populates="department")
 
 
-class StudentCreate(BaseModel):
-    student_code: str
-    full_name: str
-    class_id: int
+# Lỗi 2: Quan hệ 1 - 1 (Student ↔ Profile)
+# Dòng sai:
+# profile = relationship("Profile", back_populates="student")
+# Nguyên nhân:
+# Thiếu uselist=False → bị hiểu thành 1-N
+# Cách sửa:
+# profile = relationship("Profile", back_populates="student", uselist=False)
+# + thêm unique=True ở student_id
 
 
-classrooms = [
-    {
-        "id": 1,
-        "name": "FastAPI Basic",
-        "max_students": 2,
-        "status": "OPEN"
-    },
-    {
-        "id": 2,
-        "name": "Python Foundation",
-        "max_students": 3,
-        "status": "CLOSED"
-    }
-]
+# Lỗi 3: Quan hệ N - N (Student ↔ Course)
+# Dòng sai:
+# courses = relationship("Course", back_populates="students")
+# students = relationship("Student", back_populates="courses")
+# Nguyên nhân:
+# Thiếu secondary → SQLAlchemy không biết bảng trung gian
+# Cách sửa:
+# thêm secondary=student_course
 
 
-students = [
-    {
-        "id": 1,
-        "student_code": "SV001",
-        "full_name": "Nguyễn Văn An",
-        "class_id": 1
-    },
-    {
-        "id": 2,
-        "student_code": "SV002",
-        "full_name": "Trần Minh Bình",
-        "class_id": 1
-    }
-]
+# ================== PHẦN 2: CODE ĐÃ SỬA ==================
 
+from sqlalchemy import Column, Integer, String, ForeignKey, Table, create_engine
+from sqlalchemy.orm import relationship, sessionmaker, declarative_base
 
-@app.get("/classrooms")
-def get_classrooms():
-    return classrooms
+DATABASE_URL = "sqlite:///./test.db"
 
+engine = create_engine(DATABASE_URL, echo=True)
+SessionLocal = sessionmaker(bind=engine)
+Base = declarative_base()
 
-@app.get("/students")
-def get_students():
-    return students
-
-
-@app.post(
-    "/students",
-    status_code=status.HTTP_201_CREATED
+# Bảng trung gian N-N
+student_course = Table(
+    "student_course",
+    Base.metadata,
+    Column("student_id", Integer, ForeignKey("students.id"), primary_key=True),
+    Column("course_id", Integer, ForeignKey("courses.id"), primary_key=True)
 )
-def create_student(student_data: StudentCreate):
 
-    classroom = next(
-        (
-            classroom
-            for classroom in classrooms
-            if classroom["id"] == student_data.class_id
-        ),
-        None
-    )
+class Department(Base):
+    __tablename__ = "departments"
 
-    if classroom is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Lớp học không tồn tại"
-        )
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), nullable=False)
 
-    if classroom["status"] == "CLOSED":
-        raise HTTPException(
-            status_code=400,
-            detail="Lớp học đã đóng"
-        )
+    # 1 - N (đã sửa đúng)
+    students = relationship("Student", back_populates="department")
 
-    current_students = [
-        student
-        for student in students
-        if student["class_id"] == student_data.class_id
-    ]
 
-    if len(current_students) >= classroom["max_students"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Lớp học đã đủ số lượng"
-        )
+class Student(Base):
+    __tablename__ = "students"
 
-    duplicated_student = next(
-        (
-            student
-            for student in students
-            if student["student_code"] == student_data.student_code
-        ),
-        None
-    )
+    id = Column(Integer, primary_key=True)
+    name = Column(String(50), nullable=False)
 
-    if duplicated_student:
-        raise HTTPException(
-            status_code=409,
-            detail="Mã sinh viên đã tồn tại"
-        )
+    # FK
+    department_id = Column(Integer, ForeignKey("departments.id"))
+    department = relationship("Department", back_populates="students")
 
-    new_student = {
-        "id": len(students) + 1,
-        "student_code": student_data.student_code,
-        "full_name": student_data.full_name,
-        "class_id": student_data.class_id
-    }
+    # 1 - 1 (đã sửa)
+    profile = relationship("Profile", back_populates="student", uselist=False)
 
-    students.append(new_student)
+    # N - N (đã sửa)
+    courses = relationship("Course", secondary=student_course, back_populates="students")
 
-    return new_student
+
+class Profile(Base):
+    __tablename__ = "profiles"
+
+    id = Column(Integer, primary_key=True)
+    bio = Column(String(255))
+
+    # unique đảm bảo 1-1
+    student_id = Column(Integer, ForeignKey("students.id"), unique=True)
+    student = relationship("Student", back_populates="profile")
+
+
+class Course(Base):
+    __tablename__ = "courses"
+
+    id = Column(Integer, primary_key=True)
+    title = Column(String(100), nullable=False)
+
+    # N - N (đã sửa)
+    students = relationship("Student", secondary=student_course, back_populates="courses")
+
+
+# Tạo DB
+if __name__ == "__main__":
+    Base.metadata.create_all(bind=engine)
+    print("Đã tạo database thành công!")
